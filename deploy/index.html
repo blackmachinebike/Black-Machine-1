@@ -381,6 +381,30 @@ function askInput({title,label,value='',type='text',ok='Aceptar'}){
     inp.onkeydown=e=>{if(e.key==='Enter')done(inp.value);};
   });
 }
+// Diálogo de abono: monto + fecha del abono (por defecto hoy)
+function askAbono({esEg,saldo}){
+  return new Promise(res=>{
+    const d=document.getElementById('ask');
+    d.innerHTML=`<div class="dlg-body"><h2 style="margin:0 0 12px;font-size:16px">${esEg?'Registrar pago':'Registrar abono'}</h2>
+      <label>Monto (saldo actual ${money(saldo)})</label><input id="abMonto" type="number" step="0.01" min="0">
+      <label style="margin-top:10px;display:block">Fecha del abono</label><input id="abFecha" type="date" value="${hoyISO()}" max="${hoyISO()}">
+      <div class="row" style="justify-content:flex-end;margin-top:16px">
+        <button class="btn sec sm" id="abCancel">Cancelar</button>
+        <button class="btn sm" id="abOk">Abonar</button></div></div>`;
+    d.showModal();
+    const m=d.querySelector('#abMonto'),f=d.querySelector('#abFecha');m.focus();
+    const done=v=>{d.close();res(v);};
+    const ok=()=>{
+      const monto=parseFloat(m.value);
+      if(!(monto>0)){toast('Ingresa un monto válido.');return;}
+      if(!f.value){toast('Elige la fecha del abono.');return;}
+      done({monto,fecha:f.value});
+    };
+    d.querySelector('#abOk').onclick=ok;
+    d.querySelector('#abCancel').onclick=()=>done(null);
+    m.onkeydown=e=>{if(e.key==='Enter')ok();};
+  });
+}
 function confirmModal(msg){
   return new Promise(res=>{
     const d=document.getElementById('ask');
@@ -888,7 +912,7 @@ function abrirDetalle(id){
   const abonosHtml=(Array.isArray(n.abonos)&&n.abonos.length)?`
     <div class="r-abonos" style="margin-top:12px;font-size:11px;color:#555">
       <b style="color:#666;font-size:10px;text-transform:uppercase;letter-spacing:.5px">Historial de abonos</b>
-      ${n.abonos.map(a=>`<div style="display:flex;justify-content:space-between;border-bottom:1px dotted #ddd;padding:3px 0"><span>${fechaCorta(a.fecha)}</span><span>${money(a.monto)}</span></div>`).join('')}
+      ${n.abonos.slice().sort((a,b)=>String(a.fecha).localeCompare(String(b.fecha))).map(a=>`<div style="display:flex;justify-content:space-between;border-bottom:1px dotted #ddd;padding:3px 0"><span>${fechaCorta(a.fecha)}</span><span>${money(a.monto)}</span></div>`).join('')}
     </div>`:'';
   // Invitación a calificar en Google
   const pieCompra='¡Gracias por su compra! '+(TIENDA.google
@@ -969,14 +993,13 @@ function abrirDetalle(id){
   };
   const ab=document.getElementById('abonar');
   if(ab)ab.onclick=async()=>{
-    const r=await askInput({title:'Registrar abono',label:'Monto del abono (saldo actual '+money(n.saldo)+')',type:'number',value:'',ok:'Abonar'});
+    const r=await askAbono({esEg:n.tipo==='egreso',saldo:n.saldo});
     if(r===null)return;
-    const v=parseFloat(r);
-    if(!(v>0)){toast('Ingresa un monto válido.');return;}
+    const v=r.monto;
     const previo={anticipo:n.anticipo,saldo:n.saldo,tipo:n.tipo,abonos:n.abonos};
     n.anticipo+=v;n.saldo=Math.max(0,n.total-n.anticipo);
     n.abonos=Array.isArray(n.abonos)?n.abonos.slice():[];
-    n.abonos.push({fecha:hoyISO(),monto:v});
+    n.abonos.push({fecha:r.fecha,monto:v,registrado:new Date().toISOString()});
     // Apartado liquidado -> se convierte en nota de venta (conserva su folio)
     let convertida=false;
     if(n.tipo==='apartado'&&n.saldo<=0){n.tipo='venta';convertida=true;}
