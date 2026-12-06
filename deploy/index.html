@@ -149,6 +149,7 @@
     <button data-view="nueva">Nueva nota</button>
     <button data-view="lista">Notas registradas</button>
     <button data-view="clientes">Clientes</button>
+    <button data-view="inventario">Inventario</button>
     <button data-view="proveedores">Proveedores</button>
     <button data-view="reportes">Reportes</button>
     <button data-view="papelera">Papelera</button>
@@ -225,6 +226,16 @@
       </table>
       <div class="row"><button class="btn sec sm" id="addItem">+ Agregar concepto</button></div>
 
+      <!-- Inventario de temporada (solo apartados) -->
+      <details id="grpInv" class="panel hidden" style="margin-top:14px;margin-bottom:0">
+        <summary style="cursor:pointer;font-weight:700">🚲 Inventario de temporada — elegir bicicleta</summary>
+        <div class="toolbar" style="margin-top:12px">
+          <input id="invBuscar" placeholder="Buscar marca, modelo, color...">
+          <select id="invTemp"></select>
+        </div>
+        <div class="note-list" id="invPicker"></div>
+      </details>
+
       <!-- Pago apartado -->
       <div id="grpApartado" class="grid hidden" style="margin-top:14px">
         <div><label>Anticipo / Abono</label><input type="number" id="fAnticipo" value="0" min="0" step="0.01"></div>
@@ -267,6 +278,22 @@
       </div>
       <div id="reporteContenido" style="margin-top:14px"></div>
     </div>
+  </div>
+
+  <!-- INVENTARIO DE TEMPORADA -->
+  <div id="view-inventario" class="hidden">
+    <div class="cards">
+      <div class="card"><div class="k">Modelos</div><div class="v" id="stInvModelos">0</div></div>
+      <div class="card"><div class="k">Disponibles</div><div class="v" id="stInvDisp">0</div></div>
+      <div class="card"><div class="k">Apartadas</div><div class="v" id="stInvApart" style="color:var(--amber)">0</div></div>
+      <div class="card"><div class="k">Vendidas</div><div class="v" id="stInvVend" style="color:var(--green)">0</div></div>
+    </div>
+    <div class="toolbar">
+      <input id="buscarInv" placeholder="Buscar marca, modelo, color...">
+      <select id="filtroTemp"></select>
+      <button class="btn" id="btnNuevaBici">+ Nueva bicicleta</button>
+    </div>
+    <div class="note-list" id="listaInventario"></div>
   </div>
 
   <!-- PROVEEDORES / EGRESOS -->
@@ -477,6 +504,7 @@ function pdfAddCanvasPaged(pdf,canvas){
     heightLeft-=pageH;
   }
 }
+const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 // Fecha de hoy en formato AAAA-MM-DD respetando la zona horaria local
 const hoyISO=()=>{const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10);};
@@ -495,6 +523,8 @@ function fechaLarga(f){
   return t.charAt(0).toUpperCase()+t.slice(1);
 }
 let notas=[];
+let inventario=[];
+let invAvisado=false;
 let clientes=[];
 let editandoId=null;
 
@@ -556,6 +586,22 @@ const DB={
     }
     await withRetry(async()=>{const {error}=await sb.from('clientes').upsert(c);if(error)throw error;});
   },
+  async invAll(){
+    if(!CLOUD)return JSON.parse(localStorage.getItem('bm_inventario_v1')||'[]');
+    const {data,error}=await sb.from('inventario').select('*').order('creada',{ascending:false});
+    if(error){
+      if(!invAvisado){invAvisado=true;toast('Inventario: falta correr supabase-migracion-4.sql ('+error.message+')');}
+      return inventario;
+    }
+    return data;
+  },
+  async invUpsert(b){
+    if(!CLOUD){
+      const arr=JSON.parse(localStorage.getItem('bm_inventario_v1')||'[]').filter(x=>x.id!==b.id);
+      arr.unshift(b);localStorage.setItem('bm_inventario_v1',JSON.stringify(arr));return;
+    }
+    await withRetry(async()=>{const {error}=await sb.from('inventario').upsert(b);if(error)throw error;});
+  },
   async loadConfig(){
     if(!CLOUD)return;
     const {data}=await sb.from('config').select('*').eq('id',1).maybeSingle();
@@ -571,10 +617,11 @@ const DB={
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('.tabs button').forEach(x=>x.classList.remove('active'));
   b.classList.add('active');
-  ['dashboard','nueva','lista','clientes','proveedores','reportes','papelera'].forEach(v=>document.getElementById('view-'+v).classList.toggle('hidden',v!==b.dataset.view));
+  ['dashboard','nueva','lista','clientes','inventario','proveedores','reportes','papelera'].forEach(v=>document.getElementById('view-'+v).classList.toggle('hidden',v!==b.dataset.view));
   if(b.dataset.view==='dashboard')renderDashboard();
   if(b.dataset.view==='lista')renderLista();
   if(b.dataset.view==='clientes')renderClientes();
+  if(b.dataset.view==='inventario')renderInventario();
   if(b.dataset.view==='proveedores')renderProveedores();
   if(b.dataset.view==='reportes')renderReportes();
   if(b.dataset.view==='papelera')renderPapelera();
@@ -598,9 +645,10 @@ document.getElementById('fPago').innerHTML=PAGOS.map(p=>`<option>${p}</option>`)
 document.getElementById('cDesde').onchange=renderCorte;
 document.getElementById('cHasta').onchange=renderCorte;
 
-function addItemRow(desc='',cant=1,precio=''){
+function addItemRow(desc='',cant=1,precio='',inv=''){
   const tr=document.createElement('tr');
-  tr.innerHTML=`<td><input class="i-desc up" value="${desc}"></td>
+  if(inv)tr.dataset.inv=inv;
+  tr.innerHTML=`<td><input class="i-desc up" value="${esc(desc)}"></td>
     <td><input class="i-cant" type="number" min="0" step="1" value="${cant}" style="width:70px"></td>
     <td><input class="i-precio" type="number" min="0" step="0.01" value="${precio}" style="width:100px"></td>
     <td class="i-importe">$0.00</td>
@@ -645,6 +693,8 @@ fTipo.onchange=()=>{
   const conAbono=(t==='apartado'||t==='taller'||esEg);
   document.getElementById('grpTaller').classList.toggle('hidden',t!=='taller');
   document.getElementById('grpApartado').classList.toggle('hidden',!conAbono);
+  document.getElementById('grpInv').classList.toggle('hidden',t!=='apartado');
+  if(t==='apartado')renderInvPicker();
   document.getElementById('saldoLine').classList.toggle('hidden',!conAbono);
   document.getElementById('lblCliente').textContent=esEg?'Proveedor':'Cliente';
   document.getElementById('fCliente').placeholder=esEg?'Nombre del proveedor':'Nombre del cliente';
@@ -669,6 +719,7 @@ function limpiar(){
   document.getElementById('fEstado').value='proceso';
   itemsBody.innerHTML='';addItemRow();
   editandoId=null;
+  if(typeof renderInvPicker==='function')renderInvPicker();
   document.getElementById('guardar').textContent='Guardar nota';
 }
 document.getElementById('limpiar').onclick=limpiar;
@@ -692,7 +743,7 @@ function cargarEnFormulario(n){
   document.getElementById('fDescTipo').value='monto';
   document.getElementById('fObs').value=n.obs||'';
   itemsBody.innerHTML='';
-  (n.items&&n.items.length?n.items:[{desc:'',cant:1,precio:''}]).forEach(i=>addItemRow(i.desc,i.cant,i.precio));
+  (n.items&&n.items.length?n.items:[{desc:'',cant:1,precio:''}]).forEach(i=>addItemRow(i.desc,i.cant,i.precio,i.inv||''));
   recalc();
   document.getElementById('guardar').textContent='Actualizar nota';
   document.querySelector('.tabs button[data-view="nueva"]').click();
@@ -703,7 +754,8 @@ document.getElementById('guardar').onclick=async()=>{
   const items=[...itemsBody.querySelectorAll('tr')].map(tr=>({
     desc:tr.querySelector('.i-desc').value.trim(),
     cant:+tr.querySelector('.i-cant').value||0,
-    precio:+tr.querySelector('.i-precio').value||0
+    precio:+tr.querySelector('.i-precio').value||0,
+    ...(tr.dataset.inv?{inv:tr.dataset.inv}:{})
   })).filter(i=>i.desc);
   if(!document.getElementById('fCliente').value.trim()){toast('Ingresa el nombre del cliente.');return;}
   if(!items.length){toast('Agrega al menos un concepto.');return;}
@@ -722,7 +774,7 @@ document.getElementById('guardar').onclick=async()=>{
     wa:document.getElementById('fWa').value.trim(),
     domicilio:document.getElementById('fDomicilio').value.trim(),
     pago:document.getElementById('fPago').value,
-    bici:document.getElementById('fBici').value.trim(),
+    bici:document.getElementById('fBici').value.trim()||((items.find(i=>i.inv)||{}).desc||''),
     rodado:document.getElementById('fRodado').value.trim(),
     detalles:document.getElementById('fDetalles').value.trim(),
     diag:document.getElementById('fDiag').value.trim(),
@@ -1079,6 +1131,127 @@ function renderPapelera(){
   });
 }
 
+
+// ---- Inventario de temporada (bicicletas) ----
+// Disponibilidad calculada a partir de las notas (no se descuenta a mano):
+// apartadas = unidades en notas de apartado activas; vendidas = en notas de venta activas.
+function invUso(id){
+  let apart=0,vend=0;
+  activas().forEach(n=>{
+    if(n.tipo!=='apartado'&&n.tipo!=='venta')return;
+    (n.items||[]).forEach(i=>{if(i.inv===id){if(n.tipo==='apartado')apart+=+i.cant||0;else vend+=+i.cant||0;}});
+  });
+  return {apart,vend};
+}
+const invDesc=b=>[b.marca,b.modelo,b.rodado?('R'+b.rodado):'',b.color,b.talla?('T '+b.talla):''].filter(Boolean).join(' ').toUpperCase();
+function invTemporadas(){return [...new Set(inventario.filter(b=>b.activa!==false).map(b=>b.temporada||'').filter(Boolean))].sort().reverse();}
+function fillTempSelect(sel,keep){
+  const prev=keep?sel.value:'';
+  sel.innerHTML='<option value="">Todas las temporadas</option>'+invTemporadas().map(t=>`<option value="${esc(t)}">${esc(t)}</option>`).join('');
+  if(prev&&invTemporadas().includes(prev))sel.value=prev;
+}
+function invFiltrado(q,temp){
+  q=(q||'').toLowerCase();
+  return inventario.filter(b=>b.activa!==false&&(!temp||b.temporada===temp)&&(invDesc(b)+' '+(b.temporada||'')).toLowerCase().includes(q))
+    .sort((a,b)=>invDesc(a).localeCompare(invDesc(b)));
+}
+function invBadge(b){
+  const u=invUso(b.id),disp=(+b.stock||0)-u.apart-u.vend;
+  const cls=disp>0?'pagado':'pendiente';
+  return {u,disp,html:`<span class="badge ${cls}">${disp>0?disp+' disponible'+(disp===1?'':'s'):'agotada'}</span>`};
+}
+function renderInventario(){
+  const selT=document.getElementById('filtroTemp');fillTempSelect(selT,true);
+  const list=invFiltrado(document.getElementById('buscarInv').value,selT.value);
+  let disp=0,ap=0,ve=0;
+  inventario.filter(b=>b.activa!==false).forEach(b=>{const x=invBadge(b);disp+=Math.max(0,x.disp);ap+=x.u.apart;ve+=x.u.vend;});
+  document.getElementById('stInvModelos').textContent=inventario.filter(b=>b.activa!==false).length;
+  document.getElementById('stInvDisp').textContent=disp;
+  document.getElementById('stInvApart').textContent=ap;
+  document.getElementById('stInvVend').textContent=ve;
+  const el=document.getElementById('listaInventario');
+  el.innerHTML=list.map(b=>{const x=invBadge(b);return `<div class="note" data-id="${esc(b.id)}">
+    <div>
+      <div><strong>${esc(invDesc(b))}</strong> ${x.html}</div>
+      <div class="meta">${esc(b.temporada||'Sin temporada')} · Stock ${+b.stock||0} · Apartadas ${x.u.apart} · Vendidas ${x.u.vend}</div>
+    </div>
+    <div class="amt">${money(b.precio)}</div>
+  </div>`;}).join('')||'<div class="empty">Sin bicicletas en el inventario. Usa "+ Nueva bicicleta".</div>';
+  el.querySelectorAll('.note').forEach(x=>x.onclick=()=>editarBici(inventario.find(b=>b.id===x.dataset.id)));
+}
+document.getElementById('buscarInv').oninput=renderInventario;
+document.getElementById('filtroTemp').onchange=renderInventario;
+document.getElementById('btnNuevaBici').onclick=()=>editarBici(null);
+
+function editarBici(b){
+  const nueva=!b;
+  b=b||{id:uid(),marca:'',modelo:'',rodado:'',color:'',talla:'',precio:'',stock:1,temporada:localStorage.getItem('bm_ultima_temp')||'',activa:true,creada:new Date().toISOString()};
+  const d=document.getElementById('ask');
+  d.innerHTML=`<div class="dlg-body"><h2 style="margin:0 0 12px;font-size:16px">${nueva?'Nueva bicicleta':'Editar bicicleta'}</h2>
+    <div class="grid">
+      <div><label>Marca</label><input id="ivMarca" class="up" value="${esc(b.marca)}"></div>
+      <div><label>Modelo</label><input id="ivModelo" class="up" value="${esc(b.modelo)}"></div>
+      <div><label>Rodado</label><input id="ivRodado" class="up" value="${esc(b.rodado)}" placeholder="20, 26, 29..."></div>
+      <div><label>Color</label><input id="ivColor" class="up" value="${esc(b.color)}"></div>
+      <div><label>Talla</label><input id="ivTalla" class="up" value="${esc(b.talla)}" placeholder="Opcional"></div>
+      <div><label>Precio</label><input id="ivPrecio" type="number" min="0" step="0.01" value="${esc(b.precio)}"></div>
+      <div><label>Existencias (stock)</label><input id="ivStock" type="number" min="0" step="1" value="${esc(b.stock)}"></div>
+      <div><label>Temporada</label><input id="ivTemp" list="ivTempList" value="${esc(b.temporada)}" placeholder="Ej. Navidad 2026"><datalist id="ivTempList">${invTemporadas().map(t=>`<option value="${esc(t)}">`).join('')}</datalist></div>
+    </div>
+    <div class="row" style="justify-content:flex-end;margin-top:16px">
+      ${nueva?'':'<button class="btn sec sm" id="ivDel" style="margin-right:auto">Quitar</button>'}
+      <button class="btn sec sm" id="ivCancel">Cancelar</button>
+      <button class="btn sm" id="ivOk">Guardar</button></div></div>`;
+  d.showModal();
+  const g=id=>d.querySelector('#'+id);
+  g('ivCancel').onclick=()=>d.close();
+  const guardar=async obj=>{
+    try{await DB.invUpsert(obj);}catch(e){toast('Error: '+e.message);return;}
+    const i=inventario.findIndex(x=>x.id===obj.id);if(i>=0)inventario[i]=obj;else inventario.unshift(obj);
+    d.close();renderInventario();renderInvPicker();
+  };
+  g('ivOk').onclick=()=>{
+    if(!g('ivMarca').value.trim()&&!g('ivModelo').value.trim()){toast('Ingresa marca o modelo.');return;}
+    const temporada=g('ivTemp').value.trim();
+    if(temporada)localStorage.setItem('bm_ultima_temp',temporada);
+    guardar({...b,marca:g('ivMarca').value.trim(),modelo:g('ivModelo').value.trim(),rodado:g('ivRodado').value.trim(),
+      color:g('ivColor').value.trim(),talla:g('ivTalla').value.trim(),precio:+g('ivPrecio').value||0,
+      stock:Math.max(0,parseInt(g('ivStock').value,10)||0),temporada});
+  };
+  if(!nueva)g('ivDel').onclick=async()=>{
+    d.close();
+    if(await confirmModal('¿Quitar esta bicicleta del inventario? Las notas ya registradas no cambian.'))guardar({...b,activa:false});
+  };
+}
+
+// Selector dentro de la nota de apartado
+function renderInvPicker(){
+  const selT=document.getElementById('invTemp');if(!selT)return;
+  fillTempSelect(selT,true);
+  const list=invFiltrado(document.getElementById('invBuscar').value,selT.value);
+  const el=document.getElementById('invPicker');
+  el.innerHTML=list.map(b=>{const x=invBadge(b);return `<div class="note" data-id="${esc(b.id)}" style="cursor:pointer">
+    <div><div><strong>${esc(invDesc(b))}</strong> ${x.html}</div>
+    <div class="meta">${esc(b.temporada||'Sin temporada')}</div></div>
+    <div class="amt" style="font-size:16px">${money(b.precio)}<div class="muted" style="font-size:11px">toca para agregar</div></div>
+  </div>`;}).join('')||'<div class="empty">No hay bicicletas en el inventario. Agrégalas en la pestaña Inventario.</div>';
+  el.querySelectorAll('.note').forEach(x=>x.onclick=async()=>{
+    const b=inventario.find(z=>z.id===x.dataset.id);if(!b)return;
+    if(invBadge(b).disp<=0&&!(await confirmModal('Esta bicicleta no tiene existencias disponibles. ¿Agregarla de todos modos?')))return;
+    // Si ya está en la nota, suma una unidad; si hay una fila vacía, la usa
+    const fila=[...itemsBody.querySelectorAll('tr')].find(tr=>tr.dataset.inv===b.id);
+    if(fila){const c=fila.querySelector('.i-cant');c.value=(+c.value||0)+1;recalc();}
+    else{
+      const vacia=[...itemsBody.querySelectorAll('tr')].find(tr=>!tr.querySelector('.i-desc').value.trim()&&!tr.querySelector('.i-precio').value);
+      if(vacia)vacia.remove();
+      addItemRow(invDesc(b),1,b.precio||'',b.id);
+    }
+    toast('Agregada: '+invDesc(b));
+  });
+}
+document.getElementById('invBuscar').oninput=renderInvPicker;
+document.getElementById('invTemp').onchange=renderInvPicker;
+
 // ---- Proveedores / Egresos ----
 function renderProveedores(){
   const q=(document.getElementById('buscarProv').value||'').toLowerCase();
@@ -1164,7 +1337,7 @@ document.getElementById('rPDF').onclick=async()=>{
   }catch(e){if(e.name!=='AbortError')toast('No se pudo generar el PDF: '+e.message);}
 };
 
-function refresh(){renderDashboard();renderLista();renderPapelera();renderProveedores();}
+function refresh(){renderDashboard();renderLista();renderPapelera();renderProveedores();renderInventario();renderInvPicker();}
 
 // ---- Exportar CSV ----
 document.getElementById('exportar').onclick=()=>{
@@ -1186,12 +1359,17 @@ async function startApp(){
   renderHeader();
   notas=await DB.all();
   clientes=await DB.clientesAll();
+  inventario=await DB.invAll();
   refreshClienteList();
   refresh();
   if(CLOUD){
     sb.channel('notas-rt')
       .on('postgres_changes',{event:'*',schema:'public',table:'notas'},async()=>{notas=await DB.all();refresh();})
       .on('postgres_changes',{event:'*',schema:'public',table:'clientes'},async()=>{clientes=await DB.clientesAll();refreshClienteList();})
+      .subscribe();
+    // Canal aparte: si falta la tabla de inventario no afecta a las notas
+    sb.channel('inv-rt')
+      .on('postgres_changes',{event:'*',schema:'public',table:'inventario'},async()=>{inventario=await DB.invAll();renderInventario();renderInvPicker();})
       .subscribe();
   }
 }
