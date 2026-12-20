@@ -319,13 +319,18 @@
   <!-- LISTA -->
   <div id="view-lista" class="hidden">
     <div class="toolbar">
-      <input id="buscar" placeholder="Buscar por cliente, folio o concepto...">
+      <input id="buscar" placeholder="🔎 Buscar por lo vendido: bici trek 29, casco, llanta..." title="Busca por concepto, cliente, folio, bicicleta o rodado. Entiende plurales, acentos, sinónimos y pequeños errores de escritura.">
       <select id="filtroTipo">
         <option value="">Todos los tipos</option>
         <option value="venta">Venta</option>
         <option value="apartado">Apartado</option>
         <option value="taller">Taller</option>
         <option value="cotizacion">Cotización</option>
+      </select>
+      <select id="filtroEstado" title="Filtra apartados (y talleres con anticipo) por estado de pago">
+        <option value="">Todos los pagos</option>
+        <option value="saldo">Apartados con saldo</option>
+        <option value="pagada">Apartados pagados</option>
       </select>
       <select id="ordenar">
         <option value="fecha_desc">Más recientes primero</option>
@@ -839,7 +844,7 @@ function renderDashboard(){
   document.getElementById('stApartados').textContent=money(saldoAp);
   document.getElementById('stTaller').textContent=tallerP;
   const r=document.getElementById('recientes');
-  r.innerHTML=A.slice(0,5).map(noteHTML).join('')||'<div class="empty">Aún no hay notas registradas.</div>';
+  r.innerHTML=A.slice(0,5).map(n=>noteHTML(n)).join('')||'<div class="empty">Aún no hay notas registradas.</div>';
   bindNoteClicks(r);
   renderCorte();
 }
@@ -862,28 +867,107 @@ function renderCorte(){
 }
 
 // ---- Lista ----
+// ---- Búsqueda inteligente ----
+// Sin acentos, plurales, sinónimos, prefijos ("bic" -> bicicleta) y errores
+// de dedo (1 letra) en palabras largas. Todas las palabras deben coincidir.
+const norm=t=>String(t==null?'':t).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
+const stem=w=>w.length>4&&w.endsWith('es')?w.slice(0,-2):(w.length>3&&w.endsWith('s')?w.slice(0,-1):w);
+const SINON=[['bici','bicicleta','bike','bicis'],['llanta','neumatico','cubierta'],['camara','tubo'],
+  ['freno','balata','pastilla','zapata'],['luz','lampara','faro'],['cambio','desviador'],
+  ['rodado','aro'],['casco','helmet'],['candado','cable','guaya'],['refaccion','pieza','repuesto'],
+  ['servicio','mantenimiento','afinacion','ajuste']];
+const SINMAP={};SINON.forEach((g,i)=>g.forEach(w=>SINMAP[stem(w)]=i));
+function palabras(txt){
+  const out=new Set();
+  norm(txt).split(' ').filter(Boolean).forEach(w=>{
+    out.add(w);out.add(stem(w));
+    const m=w.match(/^([a-z]+)(\d+)$|^(\d+)([a-z]+)$/);
+    if(m)[m[1],m[2],m[3],m[4]].filter(Boolean).forEach(x=>out.add(x));
+  });
+  return [...out];
+}
+function dist1(a,b){ // ¿distancia de edición <= 1?
+  if(Math.abs(a.length-b.length)>1)return false;
+  let i=0,j=0,d=0;
+  while(i<a.length&&j<b.length){
+    if(a[i]===b[j]){i++;j++;continue;}
+    if(++d>1)return false;
+    if(a.length>b.length)i++;else if(a.length<b.length)j++;else{i++;j++;}
+  }
+  return d+(a.length-i)+(b.length-j)<=1;
+}
+function tokenCoincide(t,words){
+  const st=stem(t),g=SINMAP[st];
+  for(const w of words){
+    if(w===t||w===st||w.startsWith(t)||(st.length>=3&&w.startsWith(st)))return true;
+    if(g!==undefined&&SINMAP[stem(w)]===g)return true;
+    if(t.length>=4&&w.length>=4&&dist1(t,w))return true;
+  }
+  return false;
+}
+// Devuelve puntaje (0 = no coincide) y los conceptos que coincidieron
+function buscarNota(n,q){
+  const toks=norm(q).split(' ').filter(Boolean);
+  if(!toks.length)return {score:1,hits:[]};
+  // Las bicicletas del inventario (o con rodado tipo R29) también se encuentran como "bici"
+  const items=(n.items||[]).map(i=>({i,w:palabras(i.desc+((i.inv||/\br\s?(20|24|26|27|29)\b/i.test(i.desc||''))?' bicicleta':''))}));
+  const otros=palabras([n.cliente,n.folio,n.bici,n.rodado,n.obs,n.diag,n.detalles,n.wa].join(' '));
+  let score=0;const hits=new Set();
+  for(const t of toks){
+    let ok=false;
+    items.forEach(x=>{if(tokenCoincide(t,x.w)){ok=true;score+=3;hits.add(x.i);}});
+    if(tokenCoincide(t,otros)){ok=true;score+=1;}
+    if(!ok)return {score:0,hits:[]};
+  }
+  return {score,hits:[...hits]};
+}
+const esApartado=n=>n.tipo==='apartado'||String(n.folio||'')[0]==='A'; // incluye apartados ya liquidados
+const conSaldoTipo=n=>esApartado(n)||(n.tipo==='taller'&&+n.anticipo>0);
+
 function renderLista(){
-  const q=document.getElementById('buscar').value.toLowerCase();
+  const q=document.getElementById('buscar').value;
   const ft=document.getElementById('filtroTipo').value;
+  const fe=document.getElementById('filtroEstado').value;
   const el=document.getElementById('listaNotas');
+  // Contadores en el filtro de pago
+  const base=ingresos().filter(conSaldoTipo);
+  const sel=document.getElementById('filtroEstado');
+  sel.options[1].textContent='Apartados con saldo ('+base.filter(n=>+n.saldo>0).length+')';
+  sel.options[2].textContent='Apartados pagados ('+base.filter(n=>!(+n.saldo>0)).length+')';
+  const res=new Map();
   const filtered=ingresos().filter(n=>{
-    if(ft&&n.tipo!==ft)return false;
-    const hay=(n.cliente+' '+n.folio+' '+n.items.map(i=>i.desc).join(' ')).toLowerCase();
-    return hay.includes(q);
+    // Un apartado liquidado pasa a "venta": con filtro de pago se sigue contando como apartado
+    if(ft&&!(fe&&ft==='apartado'?esApartado(n):n.tipo===ft))return false;
+    if(fe){
+      if(!conSaldoTipo(n))return false;
+      if(fe==='saldo'&&!(+n.saldo>0))return false;
+      if(fe==='pagada'&&(+n.saldo>0))return false;
+    }
+    const r=buscarNota(n,q);
+    if(!r.score)return false;
+    res.set(n.id,r);
+    return true;
   });
   const orden=document.getElementById('ordenar').value;
   const fkey=n=>(n.fecha||'')+(n.creada||'');
+  const conQ=!!norm(q);
   filtered.sort((a,b)=>{
+    if(conQ&&orden==='fecha_desc'){const d=res.get(b.id).score-res.get(a.id).score;if(d)return d;} // más relevante primero
     if(orden==='fecha_asc')return fkey(a)<fkey(b)?-1:1;
     if(orden==='monto_asc')return (a.total||0)-(b.total||0);
     if(orden==='monto_desc')return (b.total||0)-(a.total||0);
     return fkey(a)>fkey(b)?-1:1; // fecha_desc (por defecto)
   });
-  el.innerHTML=filtered.map(noteHTML).join('')||'<div class="empty">Sin resultados.</div>';
+  el.innerHTML=filtered.map(n=>{
+    const h=conQ?res.get(n.id).hits:[];
+    const extra=h.length?`<div class="meta" style="color:var(--accent2)">🔎 ${h.map(i=>esc((i.cant>1?i.cant+'× ':'')+i.desc)).join(' · ')}</div>`:'';
+    return noteHTML(n,extra);
+  }).join('')||'<div class="empty">Sin resultados.</div>';
   bindNoteClicks(el);
 }
 document.getElementById('buscar').oninput=renderLista;
 document.getElementById('filtroTipo').onchange=renderLista;
+document.getElementById('filtroEstado').onchange=renderLista;
 document.getElementById('ordenar').onchange=renderLista;
 
 // ---- Clientes (historial) ----
@@ -930,7 +1014,7 @@ function autofillCliente(){
 document.getElementById('fCliente').addEventListener('change',autofillCliente);
 document.getElementById('fWa').addEventListener('change',autofillCliente);
 
-function noteHTML(n){
+function noteHTML(n,extra=''){
   const estado=n.tipo==='apartado'?(n.saldo<=0?'pagado':'pendiente'):(n.tipo==='taller'?n.estado:'');
   const estBadge=estado?`<span class="badge ${estado}">${estado==='proceso'?'en proceso':estado}</span>`:'';
   const conSaldo=(n.tipo==='apartado')||(n.tipo==='egreso')||(n.tipo==='taller'&&(+n.anticipo>0));
@@ -940,6 +1024,7 @@ function noteHTML(n){
       <div><span class="badge ${n.tipo}">${n.tipo}</span> <strong>${n.folio}</strong> ${estBadge}</div>
       <div class="meta">${n.cliente}${n.bici?' · '+n.bici:''}</div>
       <div class="meta">${fechaLarga(n.fecha)}</div>
+      ${extra}
     </div>
     ${amt}
   </div>`;
