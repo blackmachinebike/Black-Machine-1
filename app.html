@@ -931,10 +931,12 @@ function buscarNota(n,q){
   return {score,hits:[...hits]};
 }
 const esApartado=n=>n.tipo==='apartado'||String(n.folio||'')[0]==='A'; // incluye apartados ya liquidados
-const conSaldoTipo=n=>esApartado(n)||(n.tipo==='taller'&&+n.anticipo>0);
+// Solo cuenta como deuda lo que sigue siendo apartado (o taller con anticipo). Una nota de venta
+// ya está pagada aunque su campo saldo guarde el total (ventas sin anticipo).
+const conSaldoTipo=n=>n.tipo==='apartado'||(n.tipo==='taller'&&+n.anticipo>0);
 const debe=n=>conSaldoTipo(n)&&+n.saldo>0;            // nota no pagada
-const debeAp=n=>esApartado(n)&&+n.saldo>0;
-const pagadaAp=n=>esApartado(n)&&!(+n.saldo>0);
+const debeAp=n=>n.tipo==='apartado'&&+n.saldo>0;
+const pagadaAp=n=>esApartado(n)&&!debeAp(n);   // apartados liquidados (ya son venta, folio A####)
 const pagada=n=>n.tipo==='venta'||(conSaldoTipo(n)&&!(+n.saldo>0)); // ventas y apartados/talleres liquidados
 
 function renderLista(){
