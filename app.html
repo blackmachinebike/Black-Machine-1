@@ -318,6 +318,11 @@
 
   <!-- LISTA -->
   <div id="view-lista" class="hidden">
+    <div class="tabs" id="chipsPago" style="margin-bottom:12px">
+      <button data-e="" class="active">Todas</button>
+      <button data-e="ap_saldo">Apartados con saldo <span class="cnt"></span></button>
+      <button data-e="ap_pagada">Apartados pagados <span class="cnt"></span></button>
+    </div>
     <div class="toolbar">
       <input id="buscar" placeholder="🔎 Buscar por lo vendido: bici trek 29, casco, llanta..." title="Busca por concepto, cliente, folio, bicicleta o rodado. Entiende plurales, acentos, sinónimos y pequeños errores de escritura.">
       <select id="filtroTipo">
@@ -944,6 +949,10 @@ function renderLista(){
   sel.options[2].textContent='Apartados pagados ('+todas.filter(pagadaAp).length+')';
   sel.options[3].textContent='Todas las no pagadas, incl. taller ('+todas.filter(debe).length+')';
   sel.options[4].textContent='Todas las pagadas, incl. ventas ('+todas.filter(pagada).length+')';
+  const feActual=sel.value;
+  document.querySelectorAll('#chipsPago button').forEach(b=>b.classList.toggle('active',b.dataset.e===feActual));
+  const cs=document.querySelectorAll('#chipsPago .cnt');
+  cs[0].textContent='('+todas.filter(debeAp).length+')';cs[1].textContent='('+todas.filter(pagadaAp).length+')';
   const res=new Map();
   const filtered=ingresos().filter(n=>{
     // Un apartado liquidado pasa a "venta": con filtro de pago se sigue contando como apartado
@@ -987,6 +996,9 @@ function renderLista(){
 document.getElementById('buscar').oninput=renderLista;
 document.getElementById('filtroTipo').onchange=renderLista;
 document.getElementById('filtroEstado').onchange=renderLista;
+document.querySelectorAll('#chipsPago button').forEach(b=>b.onclick=()=>{
+  document.getElementById('filtroEstado').value=b.dataset.e;renderLista();
+});
 document.getElementById('ordenar').onchange=renderLista;
 
 // ---- Clientes (historial) ----
