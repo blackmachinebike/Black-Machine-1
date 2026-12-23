@@ -17,6 +17,10 @@ Tiempo aproximado: **15 minutos**. Costo: **gratis** (plan free de Supabase).
 4. Abre el archivo **`supabase-setup.sql`** de este repositorio, copia **todo** su
    contenido, pégalo y presiona **Run**. Debe decir *Success*.
 
+> **Si ya tenías la base creada:** corre además, una vez cada una y en orden,
+> `supabase-migracion-2.sql`, `supabase-migracion-3.sql` y `supabase-migracion-4.sql`
+> (la 4 agrega el inventario de temporada).
+
 ## Paso 2 — Crear tu usuario de acceso
 
 1. En el menú izquierdo: **Authentication** → **Users** → **Add user** → **Create new user**.
