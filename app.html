@@ -327,19 +327,23 @@
         <option value="taller">Taller</option>
         <option value="cotizacion">Cotización</option>
       </select>
-      <select id="filtroEstado" title="Filtra apartados (y talleres con anticipo) por estado de pago">
-        <option value="">Todos los pagos</option>
-        <option value="saldo">Apartados con saldo</option>
-        <option value="pagada">Apartados pagados</option>
+      <select id="filtroEstado" title="Pagadas: ventas y apartados liquidados. Con saldo: apartados y talleres con anticipo que aún deben">
+        <option value="">Pagadas y no pagadas</option>
+        <option value="ap_saldo">Apartados con saldo</option>
+        <option value="ap_pagada">Apartados pagados</option>
+        <option value="saldo">Todas las no pagadas (incl. taller)</option>
+        <option value="pagada">Todas las pagadas (incl. ventas)</option>
       </select>
       <select id="ordenar">
         <option value="fecha_desc">Más recientes primero</option>
         <option value="fecha_asc">Más antiguas primero</option>
         <option value="monto_asc">Monto: menor a mayor</option>
         <option value="monto_desc">Monto: mayor a menor</option>
+        <option value="saldo_desc">Saldo pendiente: mayor a menor</option>
       </select>
       <button class="btn sec" id="exportar">Exportar CSV</button>
     </div>
+    <div id="resumenLista" class="panel" style="padding:12px 16px;margin-bottom:12px;display:flex;gap:22px;flex-wrap:wrap;font-size:14px"></div>
     <div class="note-list" id="listaNotas"></div>
   </div>
 </div>
@@ -923,6 +927,10 @@ function buscarNota(n,q){
 }
 const esApartado=n=>n.tipo==='apartado'||String(n.folio||'')[0]==='A'; // incluye apartados ya liquidados
 const conSaldoTipo=n=>esApartado(n)||(n.tipo==='taller'&&+n.anticipo>0);
+const debe=n=>conSaldoTipo(n)&&+n.saldo>0;            // nota no pagada
+const debeAp=n=>esApartado(n)&&+n.saldo>0;
+const pagadaAp=n=>esApartado(n)&&!(+n.saldo>0);
+const pagada=n=>n.tipo==='venta'||(conSaldoTipo(n)&&!(+n.saldo>0)); // ventas y apartados/talleres liquidados
 
 function renderLista(){
   const q=document.getElementById('buscar').value;
@@ -930,19 +938,21 @@ function renderLista(){
   const fe=document.getElementById('filtroEstado').value;
   const el=document.getElementById('listaNotas');
   // Contadores en el filtro de pago
-  const base=ingresos().filter(conSaldoTipo);
+  const todas=ingresos();
   const sel=document.getElementById('filtroEstado');
-  sel.options[1].textContent='Apartados con saldo ('+base.filter(n=>+n.saldo>0).length+')';
-  sel.options[2].textContent='Apartados pagados ('+base.filter(n=>!(+n.saldo>0)).length+')';
+  sel.options[1].textContent='Apartados con saldo ('+todas.filter(debeAp).length+')';
+  sel.options[2].textContent='Apartados pagados ('+todas.filter(pagadaAp).length+')';
+  sel.options[3].textContent='Todas las no pagadas, incl. taller ('+todas.filter(debe).length+')';
+  sel.options[4].textContent='Todas las pagadas, incl. ventas ('+todas.filter(pagada).length+')';
   const res=new Map();
   const filtered=ingresos().filter(n=>{
     // Un apartado liquidado pasa a "venta": con filtro de pago se sigue contando como apartado
     if(ft&&!(fe&&ft==='apartado'?esApartado(n):n.tipo===ft))return false;
-    if(fe){
-      if(!conSaldoTipo(n))return false;
-      if(fe==='saldo'&&!(+n.saldo>0))return false;
-      if(fe==='pagada'&&(+n.saldo>0))return false;
-    }
+    if(fe.startsWith('ap_')&&ft&&ft!=='apartado')return false;
+    if(fe==='ap_saldo'&&!debeAp(n))return false;
+    if(fe==='ap_pagada'&&!pagadaAp(n))return false;
+    if(fe==='saldo'&&!debe(n))return false;
+    if(fe==='pagada'&&!pagada(n))return false;
     const r=buscarNota(n,q);
     if(!r.score)return false;
     res.set(n.id,r);
@@ -956,6 +966,7 @@ function renderLista(){
     if(orden==='fecha_asc')return fkey(a)<fkey(b)?-1:1;
     if(orden==='monto_asc')return (a.total||0)-(b.total||0);
     if(orden==='monto_desc')return (b.total||0)-(a.total||0);
+    if(orden==='saldo_desc')return (debe(b)?+b.saldo:0)-(debe(a)?+a.saldo:0);
     return fkey(a)>fkey(b)?-1:1; // fecha_desc (por defecto)
   });
   el.innerHTML=filtered.map(n=>{
@@ -963,6 +974,14 @@ function renderLista(){
     const extra=h.length?`<div class="meta" style="color:var(--accent2)">🔎 ${h.map(i=>esc((i.cant>1?i.cant+'× ':'')+i.desc)).join(' · ')}</div>`:'';
     return noteHTML(n,extra);
   }).join('')||'<div class="empty">Sin resultados.</div>';
+  // Resumen de saldos de lo que se ve en pantalla
+  const porCobrar=filtered.filter(debe).reduce((t,n)=>t+(+n.saldo||0),0);
+  const cobradoT=filtered.filter(n=>n.tipo!=='cotizacion').reduce((t,n)=>t+cobrado(n),0);
+  document.getElementById('resumenLista').innerHTML=
+    `<span><span class="muted">Notas</span> <b>${filtered.length}</b></span>
+     <span><span class="muted">No pagadas</span> <b>${filtered.filter(debe).length}</b></span>
+     <span><span class="muted">Saldo por cobrar</span> <b style="color:var(--amber)">${money(porCobrar)}</b></span>
+     <span><span class="muted">Cobrado</span> <b style="color:var(--green)">${money(cobradoT)}</b></span>`;
   bindNoteClicks(el);
 }
 document.getElementById('buscar').oninput=renderLista;
